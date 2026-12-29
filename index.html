@@ -41,7 +41,7 @@
         linear-gradient(180deg, #060608 0%, #0b0a0f 55%, #060607 100%);
     }
     .ambient-bg::after {
-      content: ""; position: inset 0; position: fixed; inset: 0;
+      content: ""; position: fixed; inset: 0;
       box-shadow: inset 0 0 140px rgba(0, 0, 0, 0.85);
     }
     #gold-canvas { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
@@ -178,7 +178,7 @@
     </section>
 
     <div id="config-notice" class="notice" style="display:none;">
-      מצב תצוגה מקומית (<code>localStorage</code>): כדי שכל האורחים באינטרנט יראו את התמונות שהעלית, מלא את <code>SUPABASE_URL</code> ו-<code>SUPABASE_ANON_KEY</code> בתחתית הקובץ והפעל את הטבלה וה-Bucket ב-Supabase.
+      מצב תצוגה מקומית (<code>localStorage</code>): מלא את <code>SUPABASE_ANON_KEY</code> בתחתית הקובץ כדי להפעיל שמירה בענן.
     </div>
 
     <section id="admin-panel" class="admin-panel">
@@ -230,13 +230,20 @@
   </div>
 
   <script>
-    // === 1. הגדרות Supabase (החלף בפרטי הפרויקט שלך) ===
-    const SUPABASE_URL = "https://YOUR_PROJECT_ID.supabase.co";
-    const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+    // === 1. הגדרות Supabase ===
+    const SUPABASE_URL = "https://metynsfgdkpbsfagbcjv.supabase.co";
+    // החלף את השורה הבאה במפתח ה-Publishable המלא (sb_publishable_...) שהעתקת מ-Supabase
+    const SUPABASE_ANON_KEY = "sb_publishable_uAVVPwAq9Sded0HuZq5vRQ_1Rlx-...";
     const BUCKET = "wedding-photos";
     const CATEGORIES = ["הכל", "חופה וקידושין", "ריקודים ואווירה", "פורטרטים", "משפחה ואורחים"];
 
-    const hasSupabaseConfig = !SUPABASE_URL.includes("YOUR_PROJECT_ID") && !SUPABASE_ANON_KEY.includes("YOUR_SUPABASE_ANON_KEY");
+    const hasSupabaseConfig =
+      Boolean(SUPABASE_URL) &&
+      !SUPABASE_URL.includes("YOUR_PROJECT_ID") &&
+      Boolean(SUPABASE_ANON_KEY) &&
+      !SUPABASE_ANON_KEY.includes("YOUR_SUPABASE_ANON_KEY") &&
+      !SUPABASE_ANON_KEY.includes("...");
+
     const sb = hasSupabaseConfig ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
     if (!hasSupabaseConfig) document.getElementById("config-notice").style.display = "block";
 
@@ -322,8 +329,23 @@
       if (!sb) {
         photos = JSON.parse(localStorage.getItem("wedding_photos_fallback") || "[]");
       } else {
-        const { data, error } = await sb.from("photos").select("*").order("sort_order", { ascending: true }).order("created_at", { ascending: false });
-        if (!error && data) photos = data;
+        const { data, error } = await sb
+          .from("photos")
+          .select("*")
+          .order("sort_order", { ascending: true })
+          .order("created_at", { ascending: false });
+
+        if (!error && data) {
+          const { data: likesRows } = await sb.from("photo_likes").select("photo_id");
+          const counts = {};
+          for (const row of likesRows || []) {
+            counts[row.photo_id] = (counts[row.photo_id] || 0) + 1;
+          }
+          photos = data.map((p) => ({
+            ...p,
+            likes_count: Math.max(p.likes_count || 0, counts[p.id] || 0)
+          }));
+        }
       }
       renderFilters();
       renderGallery();
@@ -363,7 +385,14 @@
         const { error: upErr } = await sb.storage.from(BUCKET).upload(path, blob, { contentType: "image/jpeg" });
         if (upErr) { alert("שגיאה בהעלאה: " + upErr.message); continue; }
         const { data: pub } = sb.storage.from(BUCKET).getPublicUrl(path);
-        await sb.from("photos").insert({ image_url: pub.publicUrl, storage_path: path, category, likes_count: 0, sort_order: photos.length });
+        const { error: insErr } = await sb.from("photos").insert({
+          image_url: pub.publicUrl,
+          storage_path: path,
+          category,
+          likes_count: 0,
+          sort_order: photos.length
+        });
+        if (insErr) alert("שגיאה בשמירת התמונה לטבלה: " + insErr.message);
       }
       await loadPhotos();
       spawnConfetti(innerWidth / 2, 160);
@@ -430,7 +459,12 @@
         card.querySelector("img").onclick = () => openLightbox(idx, list);
         card.querySelector(".like-btn").onclick = async (e) => {
           const nextLikes = (p.likes_count || 0) + 1;
-          if (sb) await sb.rpc("increment_photo_likes", { photo_id: p.id });
+          if (sb) {
+            const { error: rpcErr } = await sb.rpc("increment_photo_likes", { photo_id: p.id });
+            if (rpcErr) {
+              await sb.from("photo_likes").insert([{ photo_id: p.id }]);
+            }
+          }
           p.likes_count = nextLikes;
           if (!sb) localStorage.setItem("wedding_photos_fallback", JSON.stringify(photos));
           spawnConfetti(e.clientX, e.clientY);
